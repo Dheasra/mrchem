@@ -46,7 +46,7 @@ public:
     PeriodicTable() {}
     const Element &getElement(int Z) const;
     const Element &getElement(const char *id) const;
-    static const int nElements = 112;
+    static const int nElements = 121;
 
 protected:
     typedef std::map<std::string, const Element *> map_t;

@@ -175,6 +175,15 @@ const Element PeriodicTable::elements[PeriodicTable::nElements] = {
     Element( 107, "Ns", "Nielsbohrium"  ,-262.0000000, 0.00, 0.000000, -1.000000 ),
     Element( 108, "Hs", "Hassium"       ,-264.0000000, 0.00, 0.000000, -1.000000 ),
     Element( 109, "Mt", "Meitnerium"    ,-266.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 110, "Ds", "Darmstadtium"  ,-281.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 111, "Rg", "Roetgenium"    ,-282.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 112, "Cn", "Copernicium"   ,-285.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 113, "Nh", "Nihonium"      ,-286.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 114, "Fl", "Flerovium"     ,-289.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 115, "Mt", "Moscovium"     ,-290.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 116, "Lv", "Livermorium"   ,-293.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 117, "Ts", "Tennessine"    ,-294.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 118, "Og", "Oganesson"     ,-294.0000000, 0.00, 0.000000, -1.000000 ),
     Element(   0, "X" , "Heavy"         ,   1.0e6    , 0.00, 0.000000, -1.000000 ),
     Element(   0, "Gh", "Heavy"         ,   1.0e6    , 0.00, 0.000000, -1.000000 )
 };
