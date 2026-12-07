@@ -213,11 +213,11 @@ OrbitalVector orbital::rotate(OrbitalVector &Phi, const ComplexMatrix &U, double
  * Metadata of orbitals are always copied, and trees are only copied for own orbitals.
  *
  */
-OrbitalVector orbital::CopyToComplex(OrbitalVector &Phi) { //TODO: recompile with gcc 13
+OrbitalVector orbital::copy_to_complex(OrbitalVector &Phi) { //TODO: recompile with gcc 13
     OrbitalVector out;
     for (const auto &i : Phi) {
         Orbital out_i;
-        mrcpp::CopyToComplex(out_i, i);
+        mrcpp::copy_to_complex(out_i, i);
         out.push_back(out_i);
     }
     return out;

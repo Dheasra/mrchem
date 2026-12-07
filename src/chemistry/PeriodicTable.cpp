@@ -183,7 +183,7 @@ const Element PeriodicTable::elements[PeriodicTable::nElements] = {
     Element( 115, "Mt", "Moscovium"     ,-290.0000000, 0.00, 0.000000, -1.000000 ),
     Element( 116, "Lv", "Livermorium"   ,-293.0000000, 0.00, 0.000000, -1.000000 ),
     Element( 117, "Ts", "Tennessine"    ,-294.0000000, 0.00, 0.000000, -1.000000 ),
-    Element( 118, "Og", "Oganesson"     ,-294.0000000, 0.00, 0.000000, -1.000000 ),
+    Element( 118, "Og", "Oganesson"     ,-294.0000000, 2.87, 2.966870, -1.000000 ),
     Element(   0, "X" , "Heavy"         ,   1.0e6    , 0.00, 0.000000, -1.000000 ),
     Element(   0, "Gh", "Heavy"         ,   1.0e6    , 0.00, 0.000000, -1.000000 )
 };
