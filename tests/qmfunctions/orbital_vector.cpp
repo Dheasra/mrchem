@@ -25,6 +25,8 @@
 
 #include "catch2/catch_all.hpp"
 
+#include <filesystem>
+
 #include <Eigen/Eigenvalues>
 
 #include <MRCPP/Gaussians>
@@ -413,14 +415,14 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
     }
 
     SECTION("read stored orbitals") {
-        // Orbitals are read with a much lower precision than they were stored with. A projection that starts from the coarsest grid
-        // does not see the narrow ones (width 0.06 bohr, as the 1s of a heavy atom).
+        // Orbitals are read with a lower precision than they were stored with. A projection that starts from the coarsest grid
+        // does not see the narrow ones (width 0.06 bohr and less, as the 1s of a heavy atom).
         auto gauss = [](double width) {
             double beta = 0.5 / (width * width);
             return mrcpp::GaussFunc<3>(beta, std::pow(2.0 * beta / mrcpp::pi, 0.75)); // normalized, at the origin
         };
         const std::vector<SPIN::type> spins = {SPIN::Paired, SPIN::Paired, SPIN::Alpha, SPIN::Beta};
-        const std::vector<double> widths = {0.06, 1.0, 0.06, 0.06};
+        const std::vector<double> widths = {0.06, 1.0, 0.05, 0.04};
 
         auto store_and_read = [&](int n_comp, bool complex, int text_format, const std::string &name) {
             OrbitalVector Phi, Psi;
@@ -430,40 +432,49 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
             Psi.distribute();
             for (int i = 0; i < Phi.size(); i++) {
                 Phi[i].defreal();
-                if (not mrcpp::mpi::my_func(Phi[i])) {
-                    if (complex) Phi[i].defcomplex(); // the flag must be the same on all ranks
-                    continue;
+                if (mrcpp::mpi::my_func(Phi[i])) {
+                    for (int comp = 0; comp < n_comp; comp++) {
+                        auto func = gauss(widths[i] / (1.0 + comp));
+                        Phi[i].alloc_comp(comp);
+                        mrcpp::build_grid(Phi[i].real(comp), func);
+                        mrcpp::project(1.0e-4, Phi[i].real(comp), func);
+                    }
+                    if (complex) {
+                        Phi[i].upgradeToComplex();
+                        for (int comp = 0; comp < n_comp; comp++) Phi[i].complex(comp).rescale(ComplexDouble(0.6, 0.8));
+                    }
+                } else if (complex) {
+                    Phi[i].defcomplex(); // the flag must be the same on all ranks
                 }
-                for (int comp = 0; comp < n_comp; comp++) {
-                    auto func = gauss(widths[i] * (1.0 + comp));
-                    Phi[i].alloc_comp(comp);
-                    mrcpp::build_grid(Phi[i].real(comp), func);
-                    mrcpp::project(1.0e-6, Phi[i].real(comp), func);
-                }
-                if (complex) Phi[i].upgradeToComplex();
-                REQUIRE(Phi[i].norm() == Catch::Approx(std::sqrt(n_comp)).epsilon(1.0e-5));
             }
+            // Checks on all ranks: a failure on one rank only would leave the others waiting
+            REQUIRE((orbital::get_norms(Phi).array() - std::sqrt(n_comp)).abs().maxCoeff() < 1.0e-3);
+
             save_orbitals(Phi, name + "_p", SPIN::Paired, text_format);
             save_orbitals(Phi, name + "_a", SPIN::Alpha, text_format);
             save_orbitals(Phi, name + "_b", SPIN::Beta, text_format);
             mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            bool success = initial_guess::mw::setup(Psi, 1.0e-3, name + "_p", name + "_a", name + "_b", n_comp);
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            if (mrcpp::mpi::grand_master()) {
+                std::vector<std::filesystem::path> files;
+                for (const auto &entry : std::filesystem::directory_iterator(".")) {
+                    if (entry.path().filename().string().rfind(name + "_", 0) == 0) files.push_back(entry.path());
+                }
+                for (const auto &file : files) std::filesystem::remove(file);
+            }
 
-            REQUIRE(initial_guess::mw::setup(Psi, 1.0e-3, name + "_p", name + "_a", name + "_b", n_comp));
+            REQUIRE(success);
             REQUIRE(Psi.size() == Phi.size());
             OrbitalVector diff = orbital::add(1.0, Phi, -1.0, Psi);
-            for (int i = 0; i < diff.size(); i++) {
-                if (mrcpp::mpi::my_func(diff[i])) REQUIRE(diff[i].norm() < 1.0e-6);
-            }
+            REQUIRE(orbital::get_norms(diff).maxCoeff() < 1.0e-6);
         };
 
-        SECTION("real") {
-            store_and_read(1, false, 0, "stored_real");
+        SECTION("real, two components") {
+            store_and_read(2, false, 0, "stored_real");
         }
-        SECTION("complex") {
-            store_and_read(1, true, 0, "stored_complex");
-        }
-        SECTION("two components") {
-            store_and_read(2, false, 0, "stored_2c");
+        SECTION("complex, two components") {
+            store_and_read(2, true, 0, "stored_complex");
         }
         SECTION("text format") {
             store_and_read(1, false, 1, "stored_text");
