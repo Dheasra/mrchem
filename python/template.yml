@@ -753,6 +753,9 @@ sections:
           - 1.0e-10 < value < 1.0
         docstring: |
           Precision parameter used in construction of initial guess.
+          Orbitals read with ``mw`` keep at least the grid they were stored with.
+          The rotation of the guess orbitals and the initial energy use this
+          precision too, so a loose value can make them inaccurate.
       - name: guess_screen
         type: float
         default: 12.0
@@ -782,13 +785,16 @@ sections:
         docstring: |
           Type of initial guess for ground state orbitals.
           ``chk`` restarts a previous calculation which was dumped using the
-          ``write_checkpoint`` keyword. This will load MRA and electron spin
-          configuration directly from the checkpoint files, which are thus
-          required to be identical in the two calculations.
+          ``write_checkpoint`` keyword. The orbitals and their electron spin
+          configuration are used as they are, so the MRA (polynomial order,
+          basis type and ``world_size``) and the spin configuration are required
+          to be identical in the two calculations.
           ``mw`` will start from final orbitals in a previous calculation written
           using the ``write_orbitals`` keyword. The orbitals will be re-projected
           into the new computational setup, which means that the electron spin
-          configuration and MRA can be different in the two calculations.
+          configuration can be different in the two calculations. Polynomial
+          order and basis type must be identical, ``world_size`` must be the same
+          or larger by one.
           ``gto`` reads precomputed GTO orbitals (requires extra non-standard
           input files for basis set and MO coefficients).
           ``core`` and ``sad`` will diagonalize the Fock matrix in the given AO
@@ -925,6 +931,7 @@ sections:
           - 1.0e-10 < value < 1.0
         docstring: |
           Precision parameter used in construction of initial guess.
+          Orbitals read with ``mw`` keep at least the grid they were stored with.
       - name: guess_type
         type: str
         default: none
@@ -934,10 +941,12 @@ sections:
           Type of initial guess for response.
           ``none`` will start from a zero guess for the response functions.
           ``chk`` restarts a previous calculation which was dumped using the
-          ``write_checkpoint`` keyword.
+          ``write_checkpoint`` keyword. The MRA (polynomial order, basis type and
+          ``world_size``) must be identical in the two calculations.
           ``mw`` will start from final orbitals in a previous calculation written
           using the ``write_orbitals`` keyword. The orbitals will be re-projected
-          into the new computational setup.
+          into the new computational setup. Polynomial order and basis type must
+          be identical, ``world_size`` must be the same or larger by one.
       - name: write_checkpoint
         type: bool
         default: false
