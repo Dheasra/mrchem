@@ -1230,7 +1230,8 @@ void orbital::saveOrbital(const std::string &file, const Orbital &orb, int text_
  *
  * Given a file name prefix (e.g. "phi_0"), this will read separate
  * binary files for meta data ("phi_0.meta"), real ("phi_0_re.tree")
- * and imaginary ("phi_0_im.tree") parts.
+ * and imaginary ("phi_0_im.tree") parts. If there is no such file, the
+ * orbital stays empty: neither real nor complex.
  */
 void orbital::loadOrbital(const std::string &file, Orbital &orb) {
     if (orb.hasReal()) MSG_ERROR("Orbital not empty");
@@ -1267,7 +1268,8 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
 
     std::fstream f;
     f.open(fmeta.str(), std::ios::in | std::ios::binary);
-    if (f.is_open()) f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
+    if (not f.is_open()) return; // no such orbital
+    f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
     f.close();
 
     std::array<int, 3> corner{orb.data().corner[0], orb.data().corner[1], orb.data().corner[2]};

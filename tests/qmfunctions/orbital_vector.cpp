@@ -73,6 +73,19 @@ std::function<double(const mrcpp::Coord<3> &r)> f6 = [](const mrcpp::Coord<3> &r
     return std::exp(-6.0 * R * R);
 };
 
+// Collective: removes all files of the current directory whose names start with prefix
+void remove_files(const std::string &prefix) {
+    mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+    if (mrcpp::mpi::grand_master()) {
+        std::vector<std::filesystem::path> files;
+        for (const auto &entry : std::filesystem::directory_iterator(".")) {
+            if (entry.path().filename().string().rfind(prefix, 0) == 0) files.push_back(entry.path());
+        }
+        for (const auto &file : files) std::filesystem::remove(file);
+    }
+    mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+}
+
 TEST_CASE("OrbitalVector", "[orbital_vector]") {
     const double prec = 1.0e-3;
     const double thrs = 1.0e-12;
@@ -455,14 +468,7 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
             save_orbitals(Phi, name + "_b", SPIN::Beta, text_format);
             mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
             bool success = initial_guess::mw::setup(Psi, 1.0e-3, name + "_p", name + "_a", name + "_b", n_comp);
-            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
-            if (mrcpp::mpi::grand_master()) {
-                std::vector<std::filesystem::path> files;
-                for (const auto &entry : std::filesystem::directory_iterator(".")) {
-                    if (entry.path().filename().string().rfind(name + "_", 0) == 0) files.push_back(entry.path());
-                }
-                for (const auto &file : files) std::filesystem::remove(file);
-            }
+            remove_files(name + "_");
 
             REQUIRE(success);
             REQUIRE(Psi.size() == Phi.size());
@@ -479,6 +485,62 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
         SECTION("text format") {
             store_and_read(1, false, 1, "stored_text");
         }
+    }
+
+    SECTION("read checkpoint") {
+        // Orbitals are read until a file is missing. All data except the rank must come back unchanged.
+        const std::vector<SPIN::type> spins = {SPIN::Paired, SPIN::Alpha, SPIN::Beta};
+        for (bool complex : {false, true}) {
+            OrbitalVector Phi;
+            for (auto spin : spins) Phi.push_back(Orbital(spin, 2));
+            Phi.distribute();
+            for (int i = 0; i < Phi.size(); i++) {
+                Phi[i].occ() = 0.25 * (i + 1);
+                Phi[i].func_ptr->data.c1[1] = ComplexDouble(-1.0, 0.0);
+                complex ? Phi[i].defcomplex() : Phi[i].defreal();
+                if (not mrcpp::mpi::my_func(Phi[i])) continue;
+                Phi[i].defreal();
+                for (int comp = 0; comp < 2; comp++) {
+                    Phi[i].alloc_comp(comp);
+                    mrcpp::project<3, double>(1.0e-3, Phi[i].real(comp), comp == 0 ? f1 : f2);
+                }
+                if (complex) Phi[i].upgradeToComplex();
+            }
+            save_orbitals(Phi, "checkpoint");
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            OrbitalVector Psi = load_orbitals("checkpoint");
+            remove_files("checkpoint_");
+
+            REQUIRE(Psi.size() == Phi.size());
+            for (int i = 0; i < Phi.size(); i++) {
+                REQUIRE(Psi[i].spin() == Phi[i].spin());
+                REQUIRE(Psi[i].occ() == Phi[i].occ());
+                REQUIRE(Psi[i].Ncomp() == (mrcpp::mpi::my_func(Psi[i]) ? 2 : 0)); // free() resets the number of components
+                REQUIRE(Psi[i].isreal() == (complex ? 0 : 1));
+                REQUIRE(Psi[i].iscomplex() == (complex ? 1 : 0));
+                REQUIRE(Psi[i].func_ptr->data.c1[1] == Phi[i].func_ptr->data.c1[1]);
+            }
+            REQUIRE((get_norms(Psi) - get_norms(Phi)).cwiseAbs().maxCoeff() < 1.0e-12);
+        }
+    }
+
+    SECTION("stored orbital is missing") {
+        OrbitalVector Phi;
+        for (int i = 0; i < 2; i++) Phi.push_back(Orbital(SPIN::Paired));
+        Phi.distribute();
+        // Only the first of the two orbitals is stored
+        OrbitalVector Psi;
+        Psi.push_back(Orbital(SPIN::Paired));
+        Psi.distribute();
+        if (mrcpp::mpi::my_func(Psi[0])) {
+            Psi[0].alloc_comp(0);
+            mrcpp::project<3, double>(1.0e-3, Psi[0].real(), f1);
+        }
+        save_orbitals(Psi, "incomplete_p", SPIN::Paired);
+        mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+        bool success = initial_guess::mw::setup(Phi, 1.0e-3, "incomplete_p", "incomplete_a", "incomplete_b", 1);
+        remove_files("incomplete_");
+        REQUIRE_FALSE(success); // on all ranks
     }
 }
 

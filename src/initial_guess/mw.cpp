@@ -131,7 +131,7 @@ bool initial_guess::mw::project_mo(OrbitalVector &Phi, double prec, const std::s
             Orbital phi_i;
             orbital::loadOrbital(orbname.str(), phi_i);
             file_ncomp = std::max(file_ncomp, phi_i.Ncomp()); //Keeping the highest number (in practice all files should have the same number of components)
-            if (phi_i.getSquareNorm() < 0.0) {
+            if (not phi_i.isreal() and not phi_i.iscomplex()) {
                 MSG_ERROR("Guess orbital not found: " << orbname.str());
                 success &= false;
             }
@@ -172,6 +172,8 @@ bool initial_guess::mw::project_mo(OrbitalVector &Phi, double prec, const std::s
     // if any orbital of "master" is complex, all are set complex (also the one which are not "mine")
 #ifdef MRCHEM_HAS_MPI
     MPI_Bcast(&iscomplex, 1, MPI_C_BOOL, 0, mrcpp::mpi::comm_wrk);
+    // a missing file is seen only by the rank that owns the orbital
+    MPI_Allreduce(MPI_IN_PLACE, &success, 1, MPI_C_BOOL, MPI_LAND, mrcpp::mpi::comm_wrk);
 #endif
     // NOTE: I don't know much about MPI, so this fix was done using Claude.
     // Each rank only loads orbitals where my_func(Phi[i]) is true. In an MPI run, rank 0 might own zero beta orbitals — its file_ncomp stays 1 even if the files are 2C. But the Kramers swap in setup() runs on all ranks (no my_func guard, same as core/sad). So without a reduction, ranks that loaded nothing would incorrectly trigger the swap while others don't.
