@@ -41,7 +41,6 @@ bool initial_guess::chk::setup(OrbitalVector &Phi, const std::string &chk_file) 
 
     auto success = false;
     auto Psi = orbital::load_orbitals(chk_file);
-    for (const auto &psi_i : Psi) orbital::check_box(chk_file, psi_i, 0); // the trees are used as they are
     if (Psi.size() > 0) {
         success = orbital::compare(Psi, Phi);
         Phi = Psi;

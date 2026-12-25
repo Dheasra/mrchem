@@ -23,7 +23,6 @@
  * <https://mrchem.readthedocs.io/>
  */
 
-#include <filesystem>
 #include <fstream>
 
 #include <MRCPP/Printer>
@@ -1196,18 +1195,8 @@ void orbital::saveOrbital(const std::string &file, const Orbital &orb, int text_
         std::fstream f;
         f.open(metafile.str(), std::ios::out | std::ios::binary);
         if (not f.is_open()) MSG_ERROR("Unable to open file");
-        // describe the basis and the box, so that loadOrbital can check them
-        auto data = orb.func_ptr->data;
-        const auto &box = MRA->getWorldBox();
-        data.type = MRA->getScalingBasis().getScalingType();
-        data.order = MRA->getOrder();
-        data.depth = MRA->getMaxDepth();
-        data.scale = box.getScale();
-        for (int d = 0; d < 3; d++) {
-            data.boxes[d] = box.size(d);
-            data.corner[d] = box.getCornerIndex().getTranslation(d);
-        }
-        f.write((char *)&data, sizeof(mrcpp::CompFunctionData<3>));
+        Orbital(orb).flushMRAData(); // describe the basis and the box, for the checks in loadOrbital
+        f.write((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
         f.close();
     }
 
@@ -1241,27 +1230,31 @@ template <typename T> static void load_tree(const std::string &file, mrcpp::Func
     int n_chunks = 0;
     std::ifstream f(file + ".tree", std::ios::binary);
     if (not f.read((char *)&n_chunks, sizeof(int))) MSG_ABORT("Unable to read file '" << file << ".tree'");
-    f.close();
+    f.seekg(0, std::ios::end);
 
     const auto &allocator = tree.getNodeAllocator();
-    auto chunk_size = static_cast<std::uintmax_t>(allocator.getNodeChunkSize()) + allocator.getCoefChunkSize();
-    if (std::filesystem::file_size(file + ".tree") != sizeof(int) + n_chunks * chunk_size) {
+    auto chunk_size = static_cast<std::streamoff>(allocator.getNodeChunkSize()) + allocator.getCoefChunkSize();
+    if (f.tellg() != static_cast<std::streamoff>(sizeof(int)) + n_chunks * chunk_size) {
         MSG_ABORT("File '" << file << ".tree' was written with another polynomial order or another build of MRChem, or it is incomplete");
     }
+    f.close();
     tree.loadTree(file);
 }
 
 /** @brief Read orbital from disk
  *
  * @param file: file name prefix
+ * @param orb: empty orbital to read into
+ * @param max_doublings: how many times the box may be twice as large as the one of the file. The tree is read as it is,
+ *                       in a larger box it must be projected again.
  *
  * Given a file name prefix (e.g. "phi_0"), this will read separate
  * binary files for meta data ("phi_0.meta"), real ("phi_0_re.tree")
  * and imaginary ("phi_0_im.tree") parts. If there is no such file, the
  * orbital stays empty: neither real nor complex. Stops if the orbital was
- * written with another basis. The box is not checked, see check_box.
+ * written with another basis or in a box that does not fit.
  */
-void orbital::loadOrbital(const std::string &file, Orbital &orb) {
+void orbital::loadOrbital(const std::string &file, Orbital &orb, int max_doublings) {
     if (orb.hasReal()) MSG_ERROR("Orbital not empty");
     if (orb.hasImag()) MSG_ERROR("Orbital not empty");
 
@@ -1297,10 +1290,10 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
     std::fstream f;
     f.open(fmeta.str(), std::ios::in | std::ios::binary);
     if (not f.is_open()) return; // no such orbital
-    f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
+    if (not f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>))) MSG_ABORT("File '" << fmeta.str() << "' is incomplete");
     f.close();
 
-    // The trees can only be read with the basis they were written with. Older files do not describe it (no boxes).
+    // Older files do not describe the basis and the box (no boxes)
     const auto data = orb.data();
     if (data.boxes[0] > 0) {
         if (data.order != MRA->getOrder()) {
@@ -1308,6 +1301,12 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
                                   << " (the default depends on world_prec)");
         }
         if (data.type != MRA->getScalingBasis().getScalingType()) MSG_ABORT("Orbital '" << file << "' was written with another basis type, change Basis.type");
+        // the box is a cube of 2^(1 - scale) bohr
+        int doublings = data.scale - MRA->getRootScale();
+        if (doublings < 0 or doublings > max_doublings) {
+            MSG_ABORT("Orbital '" << file << "' was written in a box of 2^" << 1 - data.scale << " bohr, this calculation uses 2^" << 1 - MRA->getRootScale() << " bohr. The box must be the same"
+                                  << (max_doublings > 0 ? " or twice as large" : "") << ", change world_size");
+        }
     }
 
     // allocate all components according to the meta data, then read each one
@@ -1330,29 +1329,6 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
             if (i > 0) fname << "_" << i;
             load_tree(fname.str(), *orb.CompC[i]);
         }
-    }
-}
-
-/** @brief Stop if an orbital from disk does not fit into the box of the calculation
- *
- * @param file: file name prefix, for the message
- * @param orb: orbital read with loadOrbital
- * @param max_doublings: how many times the calculation may double the edge length of the stored box
- *
- * Text files and older files do not describe their box and are accepted.
- */
-void orbital::check_box(const std::string &file, const Orbital &orb, int max_doublings) {
-    const auto data = orb.data();
-    if (data.boxes[0] == 0) return;
-
-    const auto &box = MRA->getWorldBox();
-    int doublings = data.scale - box.getScale();
-    bool fits = (doublings >= 0 and doublings <= max_doublings);
-    for (int d = 0; d < 3; d++) fits = fits and data.boxes[d] == box.size(d) and data.corner[d] == box.getCornerIndex().getTranslation(d);
-    if (not fits) {
-        auto edge = [](int boxes, int scale) { return print_utils::dbl_to_str(boxes * std::pow(2.0, -scale), 1, false); };
-        MSG_ABORT("Orbital '" << file << "' was written in a box of " << edge(data.boxes[0], data.scale) << " bohr, this calculation uses " << edge(box.size(0), box.getScale())
-                              << " bohr. The box must be " << (max_doublings > 0 ? "the same or twice as large" : "the same") << ", change world_size");
     }
 }
 

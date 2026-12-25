@@ -26,6 +26,7 @@
 #include "catch2/catch_all.hpp"
 
 #include <filesystem>
+#include <fstream>
 
 #include <Eigen/Eigenvalues>
 
@@ -497,9 +498,11 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
             for (int i = 0; i < Phi.size(); i++) {
                 Phi[i].occ() = 0.25 * (i + 1);
                 Phi[i].func_ptr->data.c1[1] = ComplexDouble(-1.0, 0.0);
-                complex ? Phi[i].defcomplex() : Phi[i].defreal();
-                if (not mrcpp::mpi::my_func(Phi[i])) continue;
                 Phi[i].defreal();
+                if (not mrcpp::mpi::my_func(Phi[i])) {
+                    if (complex) Phi[i].defcomplex();
+                    continue;
+                }
                 for (int comp = 0; comp < 2; comp++) {
                     Phi[i].alloc_comp(comp);
                     mrcpp::project<3, double>(1.0e-3, Phi[i].real(comp), comp == 0 ? f1 : f2);
@@ -509,7 +512,22 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
             save_orbitals(Phi, "checkpoint");
             mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
             OrbitalVector Psi = load_orbitals("checkpoint");
+
+            // An orbital from a box half as large is accepted if the caller allows it
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            if (mrcpp::mpi::grand_master()) {
+                mrcpp::CompFunctionData<3> data;
+                std::fstream f("checkpoint_idx_0.meta", std::ios::in | std::ios::out | std::ios::binary);
+                f.read((char *)&data, sizeof(data));
+                data.scale++;
+                f.seekp(0);
+                f.write((char *)&data, sizeof(data));
+            }
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            Orbital half_box;
+            loadOrbital("checkpoint_idx_0", half_box, 1);
             remove_files("checkpoint_");
+            REQUIRE(half_box.Ncomp() == 2);
 
             REQUIRE(Psi.size() == Phi.size());
             for (int i = 0; i < Phi.size(); i++) {
