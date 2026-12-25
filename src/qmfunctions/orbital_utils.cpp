@@ -1290,7 +1290,7 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb, int max_doublin
     std::fstream f;
     f.open(fmeta.str(), std::ios::in | std::ios::binary);
     if (not f.is_open()) return; // no such orbital
-    if (not f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>))) MSG_ABORT("File '" << fmeta.str() << "' is incomplete");
+    if (not f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>))) MSG_ABORT("File '" << fmeta.str() << "' is incomplete or was written by an older version of MRChem");
     f.close();
 
     // Older files do not describe the basis and the box (no boxes)

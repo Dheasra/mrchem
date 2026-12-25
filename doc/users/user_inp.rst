@@ -622,9 +622,10 @@ Here the orbitals will be re-projected onto the current MW basis with precision
 with, so a loose ``guess_prec`` does not remove narrow core orbitals. The
 polynomial order and the basis type must be the same as in the previous
 calculation, and ``world_size`` must be the same or larger by one, otherwise the
-calculation stops. Note that the default polynomial order depends on
-``world_prec``: set ``Basis.order`` if you change the precision. We also need to
-specify the paths to the input files:
+calculation stops. Both have automatic defaults: the order depends on
+``world_prec``, and ``world_size`` on the molecule. Set ``Basis.order`` and
+``world_size`` if you change these. We also need to specify the paths to the
+input files:
 
 .. code-block:: bash
 
@@ -648,14 +649,14 @@ between the default locations.
     regardless of the current molecular structure. The computational domain and
     the MW basis type/order must be the same, otherwise the calculation stops.
     The ``mw`` guess will re-project the old orbitals onto the new computational
-    setup and populate the orbitals based on the *new* molecule (here the
-    computational domain can also be twice as large).
+    setup and populate the orbitals based on the *new* molecule.
 
 .. note::
 
-    Orbital files written by older versions do not contain the basis type and
-    the computational domain. For these files only a different polynomial order
-    is detected, and you have to make sure that the rest matches. Orbitals in
+    Orbital files of version 1.1 and older cannot be read. Files written by
+    later development versions may lack the basis type and the computational
+    domain. For these files only a different polynomial order is detected, and
+    you have to make sure that the rest matches. Orbitals in
     text format (``write_orbitals_txt``) must always be read with the same
     polynomial order and computational domain.
 
@@ -794,8 +795,7 @@ calculations using the ``guess_type = mw`` initial guess:
     }
 
 Here the orbitals will be re-projected onto the current MW basis with precision
-``guess_prec``, under the same conditions as for the SCF: same polynomial order
-and basis type, ``world_size`` the same or larger by one. We also need to
+``guess_prec``, under the same conditions as for the SCF. We also need to
 specify the paths to the input files (only X for static perturbations, X and Y
 for dynamic perturbations):
 
