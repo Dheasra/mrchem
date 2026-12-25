@@ -142,6 +142,8 @@ bool initial_guess::mw::project_mo(OrbitalVector &Phi, double prec, const std::s
                 Phi[i].defreal();
                 for (int comp = 0; comp<Phi[i].Ncomp(); comp++) {
                     if (comp < n_load){
+                        // Start from the stored grid: a projection from the root nodes can miss narrow orbitals
+                        mrcpp::build_grid(Phi[i].real(comp), phi_i.real(comp));
                         // Refine to get accurate function values
                         mrcpp::refine_grid(phi_i.real(comp), 1);
                         mrcpp::project(prec, Phi[i].real(comp), phi_i.real(comp));
@@ -152,6 +154,8 @@ bool initial_guess::mw::project_mo(OrbitalVector &Phi, double prec, const std::s
                 Phi[i].defcomplex();
                 for (int comp = 0; comp<Phi[i].Ncomp(); comp++) {
                     if (comp < n_load){
+                        // Start from the stored grid: a projection from the root nodes can miss narrow orbitals
+                        mrcpp::build_grid(Phi[i].complex(comp), phi_i.complex(comp));
                         // Refine to get accurate function values
                         mrcpp::refine_grid(phi_i.complex(comp), 1);
                         iscomplex = true;
