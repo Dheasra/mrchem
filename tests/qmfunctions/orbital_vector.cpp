@@ -519,6 +519,14 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
                 REQUIRE(Psi[i].isreal() == (complex ? 0 : 1));
                 REQUIRE(Psi[i].iscomplex() == (complex ? 1 : 0));
                 REQUIRE(Psi[i].func_ptr->data.c1[1] == Phi[i].func_ptr->data.c1[1]);
+                // the file describes the basis and the box
+                REQUIRE(Psi[i].data().type == MRA->getScalingBasis().getScalingType());
+                REQUIRE(Psi[i].data().order == MRA->getOrder());
+                REQUIRE(Psi[i].data().scale == MRA->getWorldBox().getScale());
+                for (int d = 0; d < 3; d++) {
+                    REQUIRE(Psi[i].data().boxes[d] == MRA->getWorldBox().size(d));
+                    REQUIRE(Psi[i].data().corner[d] == MRA->getWorldBox().getCornerIndex().getTranslation(d));
+                }
             }
             REQUIRE((get_norms(Psi) - get_norms(Phi)).cwiseAbs().maxCoeff() < 1.0e-12);
         }

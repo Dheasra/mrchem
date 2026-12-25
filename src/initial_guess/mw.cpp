@@ -130,6 +130,7 @@ bool initial_guess::mw::project_mo(OrbitalVector &Phi, double prec, const std::s
 
             Orbital phi_i;
             orbital::loadOrbital(orbname.str(), phi_i);
+            orbital::check_box(orbname.str(), phi_i, 1);      // in an even larger box build_grid finds no nodes
             file_ncomp = std::max(file_ncomp, phi_i.Ncomp()); //Keeping the highest number (in practice all files should have the same number of components)
             if (not phi_i.isreal() and not phi_i.iscomplex()) {
                 MSG_ERROR("Guess orbital not found: " << orbname.str());

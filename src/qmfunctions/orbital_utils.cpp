@@ -23,6 +23,7 @@
  * <https://mrchem.readthedocs.io/>
  */
 
+#include <filesystem>
 #include <fstream>
 
 #include <MRCPP/Printer>
@@ -1195,7 +1196,18 @@ void orbital::saveOrbital(const std::string &file, const Orbital &orb, int text_
         std::fstream f;
         f.open(metafile.str(), std::ios::out | std::ios::binary);
         if (not f.is_open()) MSG_ERROR("Unable to open file");
-        f.write((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
+        // describe the basis and the box, so that loadOrbital can check them
+        auto data = orb.func_ptr->data;
+        const auto &box = MRA->getWorldBox();
+        data.type = MRA->getScalingBasis().getScalingType();
+        data.order = MRA->getOrder();
+        data.depth = MRA->getMaxDepth();
+        data.scale = box.getScale();
+        for (int d = 0; d < 3; d++) {
+            data.boxes[d] = box.size(d);
+            data.corner[d] = box.getCornerIndex().getTranslation(d);
+        }
+        f.write((char *)&data, sizeof(mrcpp::CompFunctionData<3>));
         f.close();
     }
 
@@ -1224,6 +1236,21 @@ void orbital::saveOrbital(const std::string &file, const Orbital &orb, int text_
     }
 }
 
+/** @brief Read a tree from disk, stop if the size of the file is not the one expected for the basis of the calculation. Private function. */
+template <typename T> static void load_tree(const std::string &file, mrcpp::FunctionTree<3, T> &tree) {
+    int n_chunks = 0;
+    std::ifstream f(file + ".tree", std::ios::binary);
+    if (not f.read((char *)&n_chunks, sizeof(int))) MSG_ABORT("Unable to read file '" << file << ".tree'");
+    f.close();
+
+    const auto &allocator = tree.getNodeAllocator();
+    auto chunk_size = static_cast<std::uintmax_t>(allocator.getNodeChunkSize()) + allocator.getCoefChunkSize();
+    if (std::filesystem::file_size(file + ".tree") != sizeof(int) + n_chunks * chunk_size) {
+        MSG_ABORT("File '" << file << ".tree' was written with another polynomial order or another build of MRChem, or it is incomplete");
+    }
+    tree.loadTree(file);
+}
+
 /** @brief Read orbital from disk
  *
  * @param file: file name prefix
@@ -1231,7 +1258,8 @@ void orbital::saveOrbital(const std::string &file, const Orbital &orb, int text_
  * Given a file name prefix (e.g. "phi_0"), this will read separate
  * binary files for meta data ("phi_0.meta"), real ("phi_0_re.tree")
  * and imaginary ("phi_0_im.tree") parts. If there is no such file, the
- * orbital stays empty: neither real nor complex.
+ * orbital stays empty: neither real nor complex. Stops if the orbital was
+ * written with another basis. The box is not checked, see check_box.
  */
 void orbital::loadOrbital(const std::string &file, Orbital &orb) {
     if (orb.hasReal()) MSG_ERROR("Orbital not empty");
@@ -1272,20 +1300,14 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
     f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
     f.close();
 
-    std::array<int, 3> corner{orb.data().corner[0], orb.data().corner[1], orb.data().corner[2]};
-    std::array<int, 3> boxes{orb.data().boxes[0], orb.data().boxes[1], orb.data().boxes[2]};
-    mrcpp::BoundingBox<3> world(orb.data().scale, corner, boxes);
-
-    mrcpp::MultiResolutionAnalysis<3> *mra = nullptr;
-    if (orb.data().type == mrcpp::Interpol) {
-        mrcpp::InterpolatingBasis basis(orb.data().order);
-        mra = new mrcpp::MultiResolutionAnalysis<3>(world, basis, orb.data().depth);
-    } else if (orb.data().type == mrcpp::Legendre) {
-        //BUG: this will always trigger by default, as mrcpp::Legendre = 0 and it is the default value in CompFunctionData
-        mrcpp::LegendreBasis basis(orb.data().order);
-        mra = new mrcpp::MultiResolutionAnalysis<3>(world, basis, orb.data().depth);
-    } else {
-        MSG_ABORT("Invalid basis type!");
+    // The trees can only be read with the basis they were written with. Older files do not describe it (no boxes).
+    const auto data = orb.data();
+    if (data.boxes[0] > 0) {
+        if (data.order != MRA->getOrder()) {
+            MSG_ABORT("Orbital '" << file << "' was written with polynomial order " << data.order << ", this calculation uses order " << MRA->getOrder() << ". Set Basis.order = " << data.order
+                                  << " (the default depends on world_prec)");
+        }
+        if (data.type != MRA->getScalingBasis().getScalingType()) MSG_ABORT("Orbital '" << file << "' was written with another basis type, change Basis.type");
     }
 
     // allocate all components according to the meta data, then read each one
@@ -1298,7 +1320,7 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
             std::stringstream fname;
             fname << file << "_real";
             if (i > 0) fname << "_" << i;
-            orb.CompD[i]->loadTree(fname.str());
+            load_tree(fname.str(), *orb.CompD[i]);
         }
 
         // reading complex orbital
@@ -1306,10 +1328,32 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
             std::stringstream fname;
             fname << file << "_complex";
             if (i > 0) fname << "_" << i;
-            orb.CompC[i]->loadTree(fname.str());
+            load_tree(fname.str(), *orb.CompC[i]);
         }
     }
-    delete mra;
+}
+
+/** @brief Stop if an orbital from disk does not fit into the box of the calculation
+ *
+ * @param file: file name prefix, for the message
+ * @param orb: orbital read with loadOrbital
+ * @param max_doublings: how many times the calculation may double the edge length of the stored box
+ *
+ * Text files and older files do not describe their box and are accepted.
+ */
+void orbital::check_box(const std::string &file, const Orbital &orb, int max_doublings) {
+    const auto data = orb.data();
+    if (data.boxes[0] == 0) return;
+
+    const auto &box = MRA->getWorldBox();
+    int doublings = data.scale - box.getScale();
+    bool fits = (doublings >= 0 and doublings <= max_doublings);
+    for (int d = 0; d < 3; d++) fits = fits and data.boxes[d] == box.size(d) and data.corner[d] == box.getCornerIndex().getTranslation(d);
+    if (not fits) {
+        auto edge = [](int boxes, int scale) { return print_utils::dbl_to_str(boxes * std::pow(2.0, -scale), 1, false); };
+        MSG_ABORT("Orbital '" << file << "' was written in a box of " << edge(data.boxes[0], data.scale) << " bohr, this calculation uses " << edge(box.size(0), box.getScale())
+                              << " bohr. The box must be " << (max_doublings > 0 ? "the same or twice as large" : "the same") << ", change world_size");
+    }
 }
 
 /** @brief Returns a character representing the spin (a/b/p) */
