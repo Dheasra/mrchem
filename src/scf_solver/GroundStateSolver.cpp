@@ -371,6 +371,8 @@ json GroundStateSolver::optimize(Molecule &mol, FockBuilder &F) {
         json_cycle["energy_total"] = E_n.getTotalEnergy();
         json_cycle["energy_update"] = err_p;
 
+        // Final orbital energies of Kramers-restricted orbitals: need the operator, and the orbitals of F_mat
+        if ((converged or nIter == this->maxIter) and orbital::is_kramers_restricted(Phi_n)) mol.getOrbitalEnergies().getEpsilon() = F.calcKramersEnergies(Phi_n, F_mat);
 
         // Rotate orbitals
         if (needLocalization(nIter, converged)) {
@@ -412,7 +414,7 @@ json GroundStateSolver::optimize(Molecule &mol, FockBuilder &F) {
     mrcpp::print::header(1, "Computing orbital energies");
     OrbitalEnergies &eps = mol.getOrbitalEnergies();
     eps.getOccupation() = orbital::get_occupations(Phi_n);
-    eps.getEpsilon() = orbital::calc_eigenvalues(Phi_n, F_mat);
+    if (not orbital::is_kramers_restricted(Phi_n)) eps.getEpsilon() = orbital::calc_eigenvalues(Phi_n, F_mat); // else done in the last cycle
     eps.getSpin() = orbital::get_spins(Phi_n);
     mrcpp::print::footer(1, t_eps, 2);
 

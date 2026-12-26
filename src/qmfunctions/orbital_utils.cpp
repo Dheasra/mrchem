@@ -562,6 +562,14 @@ ComplexMatrix orbital::calc_localization_matrix(double prec, OrbitalVector &Phi)
     return U;
 }
 
+/** @brief Number of components of the orbitals, the same on every rank (foreign orbitals carry no components) */
+static int get_n_components(const OrbitalVector &Phi) {
+    int nComp = 0;
+    for (const auto &phi : Phi)
+        if (mrcpp::mpi::my_func(phi)) nComp = std::max(nComp, phi.Ncomp());
+    return mrcpp::mpi::allreduce_max(nComp, mrcpp::mpi::comm_wrk);
+}
+
 /** @brief Perform the orbital rotation that diagonalizes the Fock matrix
  *
  * @param Phi: orbitals to rotate
@@ -569,6 +577,8 @@ ComplexMatrix orbital::calc_localization_matrix(double prec, OrbitalVector &Phi)
  *
  * The resulting transformation includes the orthonormalization of the orbitals.
  * Orbitals are rotated in place and Fock matrix is diagonalized in place.
+ * The paired, alpha and beta blocks are diagonalized separately. For 2-component
+ * orbitals the block between alpha and beta is not zero, and is transformed along.
  * The transformation matrix is returned.
  */
 ComplexMatrix orbital::diagonalize(double prec, OrbitalVector &Phi, ComplexMatrix &F) {
@@ -587,6 +597,10 @@ ComplexMatrix orbital::diagonalize(double prec, OrbitalVector &Phi, ComplexMatri
     if (np > 0) math_utils::diagonalize_block(F, U, 0, np);
     if (na > 0) math_utils::diagonalize_block(F, U, np, na);
     if (nb > 0) math_utils::diagonalize_block(F, U, np + na, nb);
+    if (na > 0 and nb > 0 and get_n_components(Phi) > 1) {
+        F.block(np, np + na, na, nb) = U.block(np, np, na, na).adjoint() * F.block(np, np + na, na, nb) * U.block(np + na, np + na, nb, nb);
+        F.block(np + na, np, nb, na) = F.block(np, np + na, na, nb).adjoint();
+    }
     U = S_m12 * U;
     mrcpp::print::time(2, "Diagonalizing matrix", diag_t);
 
@@ -658,11 +672,8 @@ static Orbital kramers_partner(const Orbital &phi) {
 
 /** @brief True if Phi is a Kramers-restricted set of 2-component spinors (all paired) */
 bool orbital::is_kramers_restricted(const OrbitalVector &Phi) {
-    // Must give the same answer on every rank (it selects collective code paths): foreign spinors carry no components
-    int nComp = 0;
-    for (const auto &phi : Phi)
-        if (mrcpp::mpi::my_func(phi)) nComp = std::max(nComp, phi.Ncomp());
-    nComp = mrcpp::mpi::allreduce_max(nComp, mrcpp::mpi::comm_wrk);
+    // Must give the same answer on every rank (it selects collective code paths)
+    int nComp = get_n_components(Phi);
     return not Phi.empty() and nComp == 2 and orbital::size_paired(Phi) == Phi.size();
 }
 
@@ -1006,6 +1017,15 @@ void orbital::print(const OrbitalVector &Phi) {
     mrcpp::print::separator(0, '=', 2);
 }
 
+/** @brief Orbital energies: eigenvalues of the Fock matrix
+ *
+ * One component: the paired, alpha and beta blocks are diagonalized separately.
+ * Two components: alpha and beta orbitals are coupled and diagonalized together. The energies
+ * are given in turn to the alpha and beta entries; they do not belong to single orbitals in Phi.
+ * Not for Kramers-restricted orbitals (all paired): see calc_kramers_eigenvalues.
+ *
+ * MPI: collective, must be called by all workers.
+ */
 DoubleVector orbital::calc_eigenvalues(const OrbitalVector &Phi, const ComplexMatrix &F_mat) {
     if (F_mat.cols() != Phi.size()) MSG_ABORT("Invalid Fock matrix");
     if (not orbital::orbital_vector_is_sane(Phi)) MSG_ABORT("Insane orbital vector");
@@ -1021,6 +1041,18 @@ DoubleVector orbital::calc_eigenvalues(const OrbitalVector &Phi, const ComplexMa
         epsilon.segment(0, np) = es.eigenvalues();
         mrcpp::print::time(1, "Diagonalize Fock matrix", timer);
     }
+    if (na > 0 and nb > 0 and get_n_components(Phi) > 1) {
+        Timer timer;
+        Eigen::SelfAdjointEigenSolver<ComplexMatrix> es(na + nb);
+        es.compute(F_mat.block(np, np, na + nb, na + nb));
+        int ia = 0, ib = 0;
+        for (int i = 0; i < na + nb; i++) {
+            bool to_alpha = (ia < na) and (ia <= ib or ib == nb);
+            epsilon(to_alpha ? np + ia++ : np + na + ib++) = es.eigenvalues()(i);
+        }
+        mrcpp::print::time(1, "Diagonalize Fock matrix", timer);
+        return epsilon;
+    }
     if (na > 0) {
         Timer timer;
         Eigen::SelfAdjointEigenSolver<ComplexMatrix> es(na);
@@ -1035,6 +1067,31 @@ DoubleVector orbital::calc_eigenvalues(const OrbitalVector &Phi, const ComplexMa
         epsilon.segment(np + na, nb) = es.eigenvalues();
         mrcpp::print::time(1, "Diagonalize Fock matrix (beta)", timer);
     }
+    return epsilon;
+}
+
+/** @brief Orbital energies of a Kramers-restricted set, from the full matrix of the orbitals and their partners
+ *
+ * @param F_mat: Fock matrix <phi_i|F|phi_j>
+ * @param G_mat: coupling to the partners <K phi_i|F|phi_j>
+ * @param S_mat: overlap <phi_i|phi_j>
+ * @param B_mat: overlap with the partners <K phi_i|phi_j>
+ *
+ * B_mat is not exactly zero: the orthonormalization truncates corrections below the precision. Neglecting it gives
+ * an error of about |epsilon * B_mat|, e.g. 1e-3 Eh in the 2p levels of Ne with an overlap of 1e-4.
+ * The eigenvalues come in pairs, and the mean of each pair is returned.
+ */
+DoubleVector orbital::calc_kramers_eigenvalues(const ComplexMatrix &F_mat, const ComplexMatrix &G_mat, const ComplexMatrix &S_mat, const ComplexMatrix &B_mat) {
+    int N = F_mat.rows();
+    ComplexMatrix F_full(2 * N, 2 * N), S_full(2 * N, 2 * N);
+    F_full << F_mat, G_mat.adjoint(), G_mat, F_mat.conjugate();
+    S_full << S_mat, B_mat.adjoint(), B_mat, S_mat.conjugate();
+    double s_min = Eigen::SelfAdjointEigenSolver<ComplexMatrix>(S_full, Eigen::EigenvaluesOnly).eigenvalues()(0);
+    if (s_min < mrcpp::MachineZero) MSG_ABORT("Orbitals are empty or linearly dependent"); // not detected below
+    Eigen::GeneralizedSelfAdjointEigenSolver<ComplexMatrix> es(F_full, S_full, Eigen::EigenvaluesOnly);
+    if (es.info() != Eigen::Success) MSG_ABORT("Could not diagonalize the Fock matrix");
+    DoubleVector epsilon(N);
+    for (int i = 0; i < N; i++) epsilon(i) = 0.5 * (es.eigenvalues()(2 * i) + es.eigenvalues()(2 * i + 1));
     return epsilon;
 }
 
@@ -1138,6 +1195,7 @@ void orbital::saveOrbital(const std::string &file, const Orbital &orb, int text_
         std::fstream f;
         f.open(metafile.str(), std::ios::out | std::ios::binary);
         if (not f.is_open()) MSG_ERROR("Unable to open file");
+        Orbital(orb).flushMRAData(); // describe the basis and the box, for the checks in loadOrbital
         f.write((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
         f.close();
     }
@@ -1167,15 +1225,36 @@ void orbital::saveOrbital(const std::string &file, const Orbital &orb, int text_
     }
 }
 
+/** @brief Read a tree from disk, stop if the size of the file is not the one expected for the basis of the calculation. Private function. */
+template <typename T> static void load_tree(const std::string &file, mrcpp::FunctionTree<3, T> &tree) {
+    int n_chunks = 0;
+    std::ifstream f(file + ".tree", std::ios::binary);
+    if (not f.read((char *)&n_chunks, sizeof(int))) MSG_ABORT("Unable to read file '" << file << ".tree'");
+    f.seekg(0, std::ios::end);
+
+    const auto &allocator = tree.getNodeAllocator();
+    auto chunk_size = static_cast<std::streamoff>(allocator.getNodeChunkSize()) + allocator.getCoefChunkSize();
+    if (f.tellg() != static_cast<std::streamoff>(sizeof(int)) + n_chunks * chunk_size) {
+        MSG_ABORT("File '" << file << ".tree' was written with another polynomial order or another build of MRChem, or it is incomplete");
+    }
+    f.close();
+    tree.loadTree(file);
+}
+
 /** @brief Read orbital from disk
  *
  * @param file: file name prefix
+ * @param orb: empty orbital to read into
+ * @param max_doublings: how many times the box may be twice as large as the one of the file. The tree is read as it is,
+ *                       in a larger box it must be projected again.
  *
  * Given a file name prefix (e.g. "phi_0"), this will read separate
  * binary files for meta data ("phi_0.meta"), real ("phi_0_re.tree")
- * and imaginary ("phi_0_im.tree") parts.
+ * and imaginary ("phi_0_im.tree") parts. If there is no such file, the
+ * orbital stays empty: neither real nor complex. Stops if the orbital was
+ * written with another basis or in a box that does not fit.
  */
-void orbital::loadOrbital(const std::string &file, Orbital &orb) {
+void orbital::loadOrbital(const std::string &file, Orbital &orb, int max_doublings) {
     if (orb.hasReal()) MSG_ERROR("Orbital not empty");
     if (orb.hasImag()) MSG_ERROR("Orbital not empty");
 
@@ -1210,23 +1289,24 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
 
     std::fstream f;
     f.open(fmeta.str(), std::ios::in | std::ios::binary);
-    if (f.is_open()) f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>));
+    if (not f.is_open()) return; // no such orbital
+    if (not f.read((char *)&orb.func_ptr->data, sizeof(mrcpp::CompFunctionData<3>))) MSG_ABORT("File '" << fmeta.str() << "' is incomplete or was written by an older version of MRChem");
     f.close();
 
-    std::array<int, 3> corner{orb.data().corner[0], orb.data().corner[1], orb.data().corner[2]};
-    std::array<int, 3> boxes{orb.data().boxes[0], orb.data().boxes[1], orb.data().boxes[2]};
-    mrcpp::BoundingBox<3> world(orb.data().scale, corner, boxes);
-
-    mrcpp::MultiResolutionAnalysis<3> *mra = nullptr;
-    if (orb.data().type == mrcpp::Interpol) {
-        mrcpp::InterpolatingBasis basis(orb.data().order);
-        mra = new mrcpp::MultiResolutionAnalysis<3>(world, basis, orb.data().depth);
-    } else if (orb.data().type == mrcpp::Legendre) {
-        //BUG: this will always trigger by default, as mrcpp::Legendre = 0 and it is the default value in CompFunctionData
-        mrcpp::LegendreBasis basis(orb.data().order);
-        mra = new mrcpp::MultiResolutionAnalysis<3>(world, basis, orb.data().depth);
-    } else {
-        MSG_ABORT("Invalid basis type!");
+    // Older files do not describe the basis and the box (no boxes)
+    const auto data = orb.data();
+    if (data.boxes[0] > 0) {
+        if (data.order != MRA->getOrder()) {
+            MSG_ABORT("Orbital '" << file << "' was written with polynomial order " << data.order << ", this calculation uses order " << MRA->getOrder() << ". Set Basis.order = " << data.order
+                                  << " (the default depends on world_prec)");
+        }
+        if (data.type != MRA->getScalingBasis().getScalingType()) MSG_ABORT("Orbital '" << file << "' was written with another basis type, change Basis.type");
+        // the box is a cube of 2^(1 - scale) bohr
+        int doublings = data.scale - MRA->getRootScale();
+        if (doublings < 0 or doublings > max_doublings) {
+            MSG_ABORT("Orbital '" << file << "' was written in a box of 2^" << 1 - data.scale << " bohr, this calculation uses 2^" << 1 - MRA->getRootScale() << " bohr. The box must be the same"
+                                  << (max_doublings > 0 ? " or twice as large" : "") << ", change world_size");
+        }
     }
 
     // allocate all components according to the meta data, then read each one
@@ -1239,7 +1319,7 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
             std::stringstream fname;
             fname << file << "_real";
             if (i > 0) fname << "_" << i;
-            orb.CompD[i]->loadTree(fname.str());
+            load_tree(fname.str(), *orb.CompD[i]);
         }
 
         // reading complex orbital
@@ -1247,10 +1327,9 @@ void orbital::loadOrbital(const std::string &file, Orbital &orb) {
             std::stringstream fname;
             fname << file << "_complex";
             if (i > 0) fname << "_" << i;
-            orb.CompC[i]->loadTree(fname.str());
+            load_tree(fname.str(), *orb.CompC[i]);
         }
     }
-    delete mra;
 }
 
 /** @brief Returns a character representing the spin (a/b/p) */

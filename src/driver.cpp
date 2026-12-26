@@ -607,8 +607,8 @@ bool driver::scf::guess_energy(const json &json_guess, Molecule &mol, FockBuilde
     F.setup(prec);
     F_mat = F(Phi, Phi);
     mol.getSCFEnergy() = F.trace(Phi, nucs);
+    DoubleVector eps_kramers = F.calcKramersEnergies(Phi, F_mat); // needs the operator, and the orbitals of F_mat
     F.clear();
-
 
     if (not localize && rotate) orbital::diagonalize(prec, Phi, F_mat);
     if (plevel == 1) mrcpp::print::footer(1, t_scf, 2);
@@ -617,7 +617,7 @@ bool driver::scf::guess_energy(const json &json_guess, Molecule &mol, FockBuilde
     mrcpp::print::header(1, "Computing orbital energies");
     OrbitalEnergies &eps = mol.getOrbitalEnergies();
     eps.getOccupation() = orbital::get_occupations(Phi);
-    eps.getEpsilon() = orbital::calc_eigenvalues(Phi, F_mat);
+    eps.getEpsilon() = (eps_kramers.size() > 0) ? eps_kramers : orbital::calc_eigenvalues(Phi, F_mat);
     eps.getSpin() = orbital::get_spins(Phi);
     mrcpp::print::footer(1, t_eps, 2);
     mol.printEnergies("initial");

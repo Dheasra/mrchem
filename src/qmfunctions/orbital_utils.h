@@ -91,13 +91,14 @@ DoubleVector get_occupations(const OrbitalVector &Phi);
 DoubleVector get_norms(const OrbitalVector &Phi);
 DoubleVector get_squared_norms(const OrbitalVector &Phi);
 DoubleVector calc_eigenvalues(const OrbitalVector &Phi, const ComplexMatrix &F_mat);
+DoubleVector calc_kramers_eigenvalues(const ComplexMatrix &F_mat, const ComplexMatrix &G_mat, const ComplexMatrix &S_mat, const ComplexMatrix &B_mat);
 ComplexVector get_integrals(const OrbitalVector &Phi);
 
 void print(const OrbitalVector &Phi);
 int print_size_nodes(const OrbitalVector &Phi, const std::string &txt = "", bool all = true, int plevel = 0);
 void saveOrbital(const std::string &file, const Orbital &orb, int text_format = 0);
 void saveOrbital(const std::string &file, mrcpp::CompFunction<3> &orb, int text_format = 0);
-void loadOrbital(const std::string &file, Orbital &orb);
+void loadOrbital(const std::string &file, Orbital &orb, int max_doublings = 0);
 
 } // namespace orbital
 } // namespace mrchem

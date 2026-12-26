@@ -25,6 +25,15 @@
 
 #include "catch2/catch_all.hpp"
 
+#include <filesystem>
+#include <fstream>
+
+#include <Eigen/Eigenvalues>
+
+#include <MRCPP/Gaussians>
+#include <MRCPP/MWFunctions>
+
+#include "initial_guess/mw.h"
 #include "mrchem.h"
 #include "qmfunctions/Orbital.h"
 #include "qmfunctions/orbital_utils.h"
@@ -64,6 +73,19 @@ std::function<double(const mrcpp::Coord<3> &r)> f6 = [](const mrcpp::Coord<3> &r
     double R = std::sqrt(r[0] * r[0] + r[1] * r[1] + r[2] * r[2]);
     return std::exp(-6.0 * R * R);
 };
+
+// Collective: removes all files of the current directory whose names start with prefix
+void remove_files(const std::string &prefix) {
+    mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+    if (mrcpp::mpi::grand_master()) {
+        std::vector<std::filesystem::path> files;
+        for (const auto &entry : std::filesystem::directory_iterator(".")) {
+            if (entry.path().filename().string().rfind(prefix, 0) == 0) files.push_back(entry.path());
+        }
+        for (const auto &file : files) std::filesystem::remove(file);
+    }
+    mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+}
 
 TEST_CASE("OrbitalVector", "[orbital_vector]") {
     const double prec = 1.0e-3;
@@ -260,6 +282,74 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
             }
         }
 
+        SECTION("diagonalize a 2-component Fock matrix") {
+            OrbitalVector Chi;
+            for (int spin : {SPIN::Alpha, SPIN::Alpha, SPIN::Beta, SPIN::Beta}) Chi.push_back(Orbital(spin));
+            Chi.distribute();
+            // linearly independent spinors with overlap between the alpha and the beta orbitals
+            const std::function<double(const mrcpp::Coord<3> &r)> upper[4] = {f1, f2, f3, f4};
+            const std::function<double(const mrcpp::Coord<3> &r)> lower[4] = {f2, f4, f1, f5};
+            for (int i = 0; i < 4; i++) {
+                if (not mrcpp::mpi::my_func(Chi[i])) continue;
+                mrcpp::project(Chi[i], upper[i], prec);
+                Chi[i].alloc_comp(1);
+                mrcpp::project<3, double>(prec, *Chi[i].CompD[1], lower[i]);
+                if (Chi[i].spin() == SPIN::Beta) Chi[i].func_ptr->data.c1[1] = -1.0; // as in the initial guesses
+            }
+            OrbitalVector Chi_0 = orbital::deep_copy(Chi);
+            ComplexMatrix S_0 = calc_overlap_matrix(Chi_0);
+
+            ComplexMatrix F_0(4, 4);
+            for (int i = 0; i < 4; i++) {
+                for (int j = 0; j < 4; j++) F_0(i, j) = ComplexDouble(1.0 / (1.0 + i + j), 0.1 * (i - j));
+            }
+            ComplexMatrix F = F_0;
+            ComplexMatrix U = diagonalize(-1.0, Chi, F);
+
+            // F must be the Fock matrix of the rotated orbitals, including its alpha-beta block
+            ComplexMatrix F_ref = U.adjoint() * F_0 * U;
+            REQUIRE(F_ref.block(0, 2, 2, 2).norm() > 1.0e-2);
+            REQUIRE((F - F_ref).norm() < 1.0e-10 * F_ref.norm());
+
+            // the orbitals must be rotated by the returned U
+            ComplexMatrix S_0U = S_0 * U;
+            REQUIRE((calc_overlap_matrix(Chi_0, Chi) - S_0U).norm() < 1.0e-10 * S_0U.norm());
+
+            // orbital energies: eigenvalues of the full matrix, dealt out in pairs to alpha and beta
+            Eigen::GeneralizedSelfAdjointEigenSolver<ComplexMatrix> es(F_0, S_0);
+            DoubleVector eps = calc_eigenvalues(Chi, F);
+            REQUIRE(eps(0) == Catch::Approx(es.eigenvalues()(0)));
+            REQUIRE(eps(2) == Catch::Approx(es.eigenvalues()(1)));
+            REQUIRE(eps(1) == Catch::Approx(es.eigenvalues()(2)));
+            REQUIRE(eps(3) == Catch::Approx(es.eigenvalues()(3)));
+            REQUIRE(eps.sum() == Catch::Approx(F.trace().real()));
+        }
+
+        SECTION("orbital energies of a Kramers-restricted set") {
+            // orbitals phi = [chi, K chi] W of three orbitals chi of known energy. W mixes in the partners and is not unitary,
+            // so the phi overlap with each other and with the partners. K phi = [chi, K chi] times the right half of W.
+            ComplexMatrix P(3, 3), Q(3, 3), W(6, 6);
+            for (int i = 0; i < 3; i++) {
+                for (int j = 0; j < 3; j++) {
+                    P(i, j) = ComplexDouble((i == j) ? 1.0 : 0.1 * (i - j), 0.2 / (1.0 + i + j));
+                    Q(i, j) = ComplexDouble(0.3 / (1.0 + i + 2 * j), 0.05 * (i + 1) * (j + 1));
+                }
+            }
+            W << P, -Q.conjugate(), Q, P.conjugate();
+            DoubleVector energies(6);
+            energies << -3.0, -2.0, -0.5, -3.0, -2.0, -0.5;
+            ComplexMatrix F_full = W.adjoint() * energies.asDiagonal() * W;
+            ComplexMatrix S_full = W.adjoint() * W;
+
+            // F = <phi_i|F|phi_j>, G = <K phi_i|F|phi_j>, S = <phi_i|phi_j>, B = <K phi_i|phi_j>
+            ComplexMatrix F = F_full.topLeftCorner(3, 3), G = F_full.bottomLeftCorner(3, 3);
+            ComplexMatrix S = S_full.topLeftCorner(3, 3), B = S_full.bottomLeftCorner(3, 3);
+            REQUIRE(G.norm() > 1.0e-1);
+            REQUIRE(B.norm() > 1.0e-2);
+            DoubleVector eps = calc_kramers_eigenvalues(F, G, S, B);
+            REQUIRE((eps - energies.head(3)).norm() < 1.0e-12);
+        }
+
         SECTION("Gram-Schmidt orthonormalize") {
             orthogonalize(prec, Phi);
             normalize(Phi);
@@ -336,6 +426,147 @@ TEST_CASE("OrbitalVector", "[orbital_vector]") {
                 }
             }
         }
+    }
+
+    SECTION("read stored orbitals") {
+        // Orbitals are read with a lower precision than they were stored with. A projection that starts from the coarsest grid
+        // does not see the narrow ones (width 0.06 bohr and less, as the 1s of a heavy atom).
+        auto gauss = [](double width) {
+            double beta = 0.5 / (width * width);
+            return mrcpp::GaussFunc<3>(beta, std::pow(2.0 * beta / mrcpp::pi, 0.75)); // normalized, at the origin
+        };
+        const std::vector<SPIN::type> spins = {SPIN::Paired, SPIN::Paired, SPIN::Alpha, SPIN::Beta};
+        const std::vector<double> widths = {0.06, 1.0, 0.05, 0.04};
+
+        auto store_and_read = [&](int n_comp, bool complex, int text_format, const std::string &name) {
+            OrbitalVector Phi, Psi;
+            for (auto spin : spins) Phi.push_back(Orbital(spin, n_comp));
+            for (auto spin : spins) Psi.push_back(Orbital(spin, n_comp));
+            Phi.distribute();
+            Psi.distribute();
+            for (int i = 0; i < Phi.size(); i++) {
+                Phi[i].defreal();
+                if (mrcpp::mpi::my_func(Phi[i])) {
+                    for (int comp = 0; comp < n_comp; comp++) {
+                        auto func = gauss(widths[i] / (1.0 + comp));
+                        Phi[i].alloc_comp(comp);
+                        mrcpp::build_grid(Phi[i].real(comp), func);
+                        mrcpp::project(1.0e-4, Phi[i].real(comp), func);
+                    }
+                    if (complex) {
+                        Phi[i].upgradeToComplex();
+                        for (int comp = 0; comp < n_comp; comp++) Phi[i].complex(comp).rescale(ComplexDouble(0.6, 0.8));
+                    }
+                } else if (complex) {
+                    Phi[i].defcomplex(); // the flag must be the same on all ranks
+                }
+            }
+            // Checks on all ranks: a failure on one rank only would leave the others waiting
+            REQUIRE((orbital::get_norms(Phi).array() - std::sqrt(n_comp)).abs().maxCoeff() < 1.0e-3);
+
+            save_orbitals(Phi, name + "_p", SPIN::Paired, text_format);
+            save_orbitals(Phi, name + "_a", SPIN::Alpha, text_format);
+            save_orbitals(Phi, name + "_b", SPIN::Beta, text_format);
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            bool success = initial_guess::mw::setup(Psi, 1.0e-3, name + "_p", name + "_a", name + "_b", n_comp);
+            remove_files(name + "_");
+
+            REQUIRE(success);
+            REQUIRE(Psi.size() == Phi.size());
+            OrbitalVector diff = orbital::add(1.0, Phi, -1.0, Psi);
+            REQUIRE(orbital::get_norms(diff).maxCoeff() < 1.0e-6);
+        };
+
+        SECTION("real, two components") {
+            store_and_read(2, false, 0, "stored_real");
+        }
+        SECTION("complex, two components") {
+            store_and_read(2, true, 0, "stored_complex");
+        }
+        SECTION("text format") {
+            store_and_read(1, false, 1, "stored_text");
+        }
+    }
+
+    SECTION("read checkpoint") {
+        // Orbitals are read until a file is missing. All data except the rank must come back unchanged.
+        const std::vector<SPIN::type> spins = {SPIN::Paired, SPIN::Alpha, SPIN::Beta};
+        for (bool complex : {false, true}) {
+            OrbitalVector Phi;
+            for (auto spin : spins) Phi.push_back(Orbital(spin, 2));
+            Phi.distribute();
+            for (int i = 0; i < Phi.size(); i++) {
+                Phi[i].occ() = 0.25 * (i + 1);
+                Phi[i].func_ptr->data.c1[1] = ComplexDouble(-1.0, 0.0);
+                Phi[i].defreal();
+                if (not mrcpp::mpi::my_func(Phi[i])) {
+                    if (complex) Phi[i].defcomplex();
+                    continue;
+                }
+                for (int comp = 0; comp < 2; comp++) {
+                    Phi[i].alloc_comp(comp);
+                    mrcpp::project<3, double>(1.0e-3, Phi[i].real(comp), comp == 0 ? f1 : f2);
+                }
+                if (complex) Phi[i].upgradeToComplex();
+            }
+            save_orbitals(Phi, "checkpoint");
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            OrbitalVector Psi = load_orbitals("checkpoint");
+
+            // An orbital from a box half as large is accepted if the caller allows it
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            if (mrcpp::mpi::grand_master()) {
+                mrcpp::CompFunctionData<3> data;
+                std::fstream f("checkpoint_idx_0.meta", std::ios::in | std::ios::out | std::ios::binary);
+                f.read((char *)&data, sizeof(data));
+                data.scale++;
+                f.seekp(0);
+                f.write((char *)&data, sizeof(data));
+            }
+            mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+            Orbital half_box;
+            loadOrbital("checkpoint_idx_0", half_box, 1);
+            remove_files("checkpoint_");
+            REQUIRE(half_box.Ncomp() == 2);
+
+            REQUIRE(Psi.size() == Phi.size());
+            for (int i = 0; i < Phi.size(); i++) {
+                REQUIRE(Psi[i].spin() == Phi[i].spin());
+                REQUIRE(Psi[i].occ() == Phi[i].occ());
+                REQUIRE(Psi[i].Ncomp() == (mrcpp::mpi::my_func(Psi[i]) ? 2 : 0)); // free() resets the number of components
+                REQUIRE(Psi[i].isreal() == (complex ? 0 : 1));
+                REQUIRE(Psi[i].iscomplex() == (complex ? 1 : 0));
+                REQUIRE(Psi[i].func_ptr->data.c1[1] == Phi[i].func_ptr->data.c1[1]);
+                // the file describes the basis and the box
+                REQUIRE(Psi[i].data().type == MRA->getScalingBasis().getScalingType());
+                REQUIRE(Psi[i].data().order == MRA->getOrder());
+                REQUIRE(Psi[i].data().scale == MRA->getWorldBox().getScale());
+                for (int d = 0; d < 3; d++) {
+                    REQUIRE(Psi[i].data().boxes[d] == MRA->getWorldBox().size(d));
+                    REQUIRE(Psi[i].data().corner[d] == MRA->getWorldBox().getCornerIndex().getTranslation(d));
+                }
+            }
+            REQUIRE((get_norms(Psi) - get_norms(Phi)).cwiseAbs().maxCoeff() < 1.0e-12);
+        }
+    }
+
+    SECTION("stored orbital is missing") {
+        OrbitalVector Phi;
+        for (int i = 0; i < 2; i++) Phi.push_back(Orbital(SPIN::Paired));
+        Phi.distribute();
+        // Only the first of the two orbitals is stored
+        OrbitalVector Psi;
+        Psi.push_back(Orbital(SPIN::Paired));
+        Psi.distribute();
+        if (mrcpp::mpi::my_func(Psi[0])) {
+            Psi[0].alloc_comp(0);
+            mrcpp::project<3, double>(1.0e-3, Psi[0].real(), f1);
+        }
+        save_orbitals(Psi, "incomplete_p", SPIN::Paired);
+        mrcpp::mpi::barrier(mrcpp::mpi::comm_wrk);
+        bool success = initial_guess::mw::setup(Phi, 1.0e-3, "incomplete_p", "incomplete_a", "incomplete_b", 1);
+        remove_files("incomplete_");
+        REQUIRE_FALSE(success); // on all ranks
     }
 }
 

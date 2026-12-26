@@ -133,18 +133,18 @@ void QMPotential::calc(mrcpp::CompFunction<3> &out, mrcpp::CompFunction<3> &inp,
     if (out.isShared()) MSG_ABORT("Cannot share this function");
     if (inp.conjugate()) MSG_ERROR("Not implemented");
 
-    mrcpp::CompFunction<3> V = this->paramCopy(true); 
-    mrcpp::deep_copy(V, *this); 
-    double coef = 1.0;
+    // The product refines at most adap_build levels beyond the grid of the input
+    mrcpp::CompFunction<3> &V = *this;
     mrcpp::copy_grid(out, inp);
-    if (inp.Ncomp() == V.Ncomp()){ 
-        mrcpp::multiply(out, inp, V, prec, false, false, dagger); 
-    } else { 
-        //single component potential 
-        mrcpp::multiply(out, inp, *V.CompD[0], prec, false, false, dagger);
-        //since we treat V as a functionTree we need to apply its prefactor c1 manually.
+    if (inp.Ncomp() == V.Ncomp()) {
+        mrcpp::multiply(prec, out, 1.0, inp, V, adap, false, false, dagger);
+    } else {
+        // spinor times single-component potential
+        if (not V.isreal() or V.CompD[0] == nullptr) MSG_ABORT("Single-component potential must be real and not empty");
+        mrcpp::multiply(out, inp, *V.CompD[0], prec, false, false, dagger, adap);
+        // V is used as a FunctionTree here, so its prefactor c1 must be applied by hand
         for (int comp = 0; comp < out.Ncomp(); comp++) out.func_ptr->data.c1[comp] *= V.func_ptr->data.c1[0];
-    } 
+    }
 }
 
 } // namespace mrchem

@@ -1,0 +1,27 @@
+#!/usr/bin/env python3
+
+import sys
+from pathlib import Path
+
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+
+from tester import *  # isort:skip
+
+options = script_cli()
+
+SCF_CONVERGED = ("output", "scf_calculation", "success")
+ORBITAL_ENERGIES = ("output", "properties", "orbital_energies", "energy")
+
+# Relative changes without the spin-orbit term in the Helmholtz argument / with its sign reversed:
+# E_el 2.0e-5 / 6.0e-5, 2p1/2 level 2.0e-4 / 4.3e-4. The orbital energies are the most sensitive check.
+filters = {
+    SCF_CONVERGED:    abs_tolerance(1.0e-10),
+    E_KIN:            rel_tolerance(2.0e-6),
+    E_EN:             rel_tolerance(2.0e-6),
+    E_EL:             rel_tolerance(2.0e-6),
+    ORBITAL_ENERGIES: rel_tolerance(5.0e-6),
+}
+
+ierr = run(options, input_file="kr", filters=filters)
+
+sys.exit(ierr)

@@ -292,6 +292,27 @@ TEST_CASE("QMFunction", "[qmfunction]") {
             REQUIRE(func_2.integrate().imag() == Catch::Approx(0.0));
         }
     }
+
+    // recv_function into a placeholder without trees (as orbital::adjoin does when it moves an orbital to a new owner)
+    // must keep every received component
+    SECTION("send and receive a two-component function") {
+        if (mrcpp::mpi::wrk_size >= 2) {
+            mrcpp::CompFunction<3> phi(SPIN::Alpha, 2); // placeholder: metadata only, no trees
+            if (mrcpp::mpi::wrk_rank == 0) {
+                mrcpp::project(phi, f, prec, 0);
+                phi.alloc_comp(1);
+                mrcpp::project<3, ComplexDouble>(prec, *phi.CompC[1], g);
+                mrcpp::mpi::send_function(phi, 1, 0, mrcpp::mpi::comm_wrk);
+            } else if (mrcpp::mpi::wrk_rank == 1) {
+                mrcpp::mpi::recv_function(phi, 0, 0, mrcpp::mpi::comm_wrk);
+                REQUIRE(phi.Ncomp() == 2);
+                REQUIRE(phi.CompC[0] != nullptr);
+                REQUIRE(phi.CompC[1] != nullptr);
+                REQUIRE(phi.CompC[0]->getSquareNorm() == Catch::Approx(std::pow(pi / 2.0, 1.5)).epsilon(prec));
+                REQUIRE(phi.CompC[1]->getSquareNorm() == Catch::Approx(std::pow(pi / 4.0, 1.5)).epsilon(prec));
+            }
+        }
+    }
 #endif
 }
 
